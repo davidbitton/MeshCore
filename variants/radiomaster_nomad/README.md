@@ -61,7 +61,24 @@ KD2PBU WIFI OK RSSI -- SNR --
 
 `RSSI` and `SNR` fill in after a LoRa packet is heard. The node's own advert does not count. Another station has to be on the same frequency and modem settings.
 
-`edgetx/SCRIPTS/TELEMETRY/mesh.lua` is the 128×64 page. Copy it to the transmitter's SD card. The filename has to be six characters or fewer. On a GX12 the model slot file `model03.yml` is shown as model 04. The page reads that status line and does not call `getValue`, so 1RSS, RQly, and flight mode stay with the aircraft.
+The page is `edgetx/SCRIPTS/TELEMETRY/mesh.lua`. EdgeTX only lists six characters, so the file is `mesh.lua`. Copy it onto the transmitter SD card and delete a stale `mesh.luac` if one is there:
+
+```sh
+cp variants/radiomaster_nomad/edgetx/SCRIPTS/TELEMETRY/mesh.lua /Volumes/<card>/SCRIPTS/TELEMETRY/mesh.lua
+```
+
+Attach it on the model. The script entry has to sit under `u`, or EdgeTX ignores it:
+
+```yaml
+screens:
+  0:
+    type: SCRIPT
+    u:
+      script:
+        file: "mesh"
+```
+
+On a GX12 the slot file `model03.yml` is shown as model 04. **TELE** opens the page. A long **RTN** leaves it. The page draws the companion home screen and parses only a status line that starts with `KD2PBU`. It does not call `getValue`, so 1RSS, RQly, and flight mode stay with the aircraft.
 
 ## Tests
 
