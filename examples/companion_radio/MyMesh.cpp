@@ -1,5 +1,9 @@
 #include "MyMesh.h"
 
+#ifdef NOMAD_CALLSIGN
+#include "nomad_tx_gate.h"
+#endif
+
 #include <Arduino.h> // needed for PlatformIO
 #ifdef ENABLE_WIFI_INTERFACE
 #include <WiFi.h>
@@ -978,6 +982,19 @@ void MyMesh::begin() {
   _prefs.sf = constrain(_prefs.sf, 5, 12);
   _prefs.cr = constrain(_prefs.cr, 5, 8);
   _prefs.tx_power_dbm = constrain(_prefs.tx_power_dbm, -9, MAX_LORA_TX_POWER);
+#ifdef NOMAD_CALLSIGN
+  // Stored prefs and the stock -9 dBm floor must not raise the Nomad drive.
+  StrHelper::strncpy(_prefs.node_name, NOMAD_CALLSIGN, sizeof(_prefs.node_name));
+  _prefs.tx_power_dbm = NOMAD_CHIP_DBM;
+  _prefs.advert_loc_policy = ADVERT_LOC_NONE;
+  _prefs.setRepeatEn(false);
+  if (!nomadSignalFits(_prefs.freq, _prefs.bw)) {
+    _prefs.freq = LORA_FREQ;
+    _prefs.bw = LORA_BW;
+    _prefs.sf = LORA_SF;
+    _prefs.cr = LORA_CR;
+  }
+#endif
   _prefs.gps_enabled = constrain(_prefs.gps_enabled, 0, 1);  // Ensure boolean 0 or 1
   _prefs.gps_interval = constrain(_prefs.gps_interval, 0, 86400);  // Max 24 hours
   _prefs.adc_multiplier = constrain(_prefs.adc_multiplier, 0.0f, 10.0f);
@@ -1042,6 +1059,29 @@ void MyMesh::startInterface(BaseSerialInterface &serial) {
 }
 
 void MyMesh::handleCmdFrame(size_t len) {
+#ifdef NOMAD_CALLSIGN
+  switch (cmd_frame[0]) {
+    case CMD_SEND_TXT_MSG:
+    case CMD_SEND_CHANNEL_TXT_MSG:
+    case CMD_SHARE_CONTACT:
+    case CMD_SEND_RAW_DATA:
+    case CMD_SEND_LOGIN:
+    case CMD_SEND_STATUS_REQ:
+    case CMD_SEND_TRACE_PATH:
+    case CMD_SEND_TELEMETRY_REQ:
+    case CMD_SEND_BINARY_REQ:
+    case CMD_SEND_PATH_DISCOVERY_REQ:
+    case CMD_SEND_CONTROL_DATA:
+    case CMD_SEND_ANON_REQ:
+    case CMD_SEND_CHANNEL_DATA:
+    case CMD_SEND_RAW_PACKET:
+      Serial.printf("Nomad: refused command 0x%02X (%s)\n", cmd_frame[0], "ciphertext");
+      writeErrFrame(ERR_CODE_UNSUPPORTED_CMD);
+      return;
+    default:
+      break;
+  }
+#endif
   if (cmd_frame[0] == CMD_DEVICE_QUERY && len >= 2) { // sent when app establishes connection
     app_target_ver = cmd_frame[1];                    // which version of protocol does app understand
 
@@ -1248,12 +1288,25 @@ void MyMesh::handleCmdFrame(size_t len) {
       _most_recent_lastmod = 0;
     }
   } else if (cmd_frame[0] == CMD_SET_ADVERT_NAME && len >= 2) {
+#ifdef NOMAD_CALLSIGN
+    int nlen = len - 1;
+    bool same = nomadCallsignMatch((const char*)&cmd_frame[1], (size_t)nlen);
+    if (!same) {
+      Serial.println("Nomad: refused rename");
+      writeErrFrame(ERR_CODE_ILLEGAL_ARG);
+    } else {
+      StrHelper::strncpy(_prefs.node_name, NOMAD_CALLSIGN, sizeof(_prefs.node_name));
+      savePrefs();
+      writeOKFrame();
+    }
+#else
     int nlen = len - 1;
     if (nlen > sizeof(_prefs.node_name) - 1) nlen = sizeof(_prefs.node_name) - 1; // max len
     memcpy(_prefs.node_name, &cmd_frame[1], nlen);
     _prefs.node_name[nlen] = 0; // null terminator
     savePrefs();
     writeOKFrame();
+#endif
   } else if (cmd_frame[0] == CMD_SET_ADVERT_LATLON && len >= 9) {
     int32_t lat, lon, alt = 0;
     memcpy(&lat, &cmd_frame[1], 4);
@@ -1301,6 +1354,10 @@ void MyMesh::handleCmdFrame(size_t len) {
       } else {
         sendZeroHop(pkt);
       }
+#ifdef NOMAD_CALLSIGN
+      nomad_id_armed = true;
+      nomad_last_id_ms = millis();
+#endif
       writeOKFrame();
     } else {
       writeErrFrame(ERR_CODE_TABLE_FULL);
@@ -1413,6 +1470,23 @@ void MyMesh::handleCmdFrame(size_t len) {
       _serial->writeFrame(out_frame, 1);
     }
   } else if (cmd_frame[0] == CMD_SET_RADIO_PARAMS) {
+#ifdef NOMAD_CALLSIGN
+    if (len < 9) {
+      writeErrFrame(ERR_CODE_ILLEGAL_ARG);
+      return;
+    }
+    {
+      uint32_t freq_khz;
+      uint32_t bw_hz;
+      memcpy(&freq_khz, &cmd_frame[1], 4);
+      memcpy(&bw_hz, &cmd_frame[5], 4);
+      if (!nomadSignalFits((float)freq_khz / 1000.0f, (float)bw_hz / 1000.0f)) {
+        Serial.printf("Nomad: refused radio %lu kHz bw %lu Hz\n", (unsigned long)freq_khz, (unsigned long)bw_hz);
+        writeErrFrame(ERR_CODE_ILLEGAL_ARG);
+        return;
+      }
+    }
+#endif
     int i = 1;
     uint32_t freq;
     memcpy(&freq, &cmd_frame[i], 4);
@@ -1436,6 +1510,9 @@ void MyMesh::handleCmdFrame(size_t len) {
       _prefs.freq = (float)freq / 1000.0;
       _prefs.bw = (float)bw / 1000.0;
       _prefs.setRepeatEn(repeat != 0);
+#ifdef NOMAD_CALLSIGN
+      _prefs.setRepeatEn(false);
+#endif
       savePrefs();
 
       radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
@@ -1449,6 +1526,18 @@ void MyMesh::handleCmdFrame(size_t len) {
       writeErrFrame(ERR_CODE_ILLEGAL_ARG);
     }
   } else if (cmd_frame[0] == CMD_SET_RADIO_TX_POWER) {
+#ifdef NOMAD_CALLSIGN
+    int8_t requested = (int8_t)cmd_frame[1];
+    if (requested != NOMAD_CHIP_DBM) {
+      Serial.printf("Nomad: refused tx power %d dBm\n", (int)requested);
+      writeErrFrame(ERR_CODE_ILLEGAL_ARG);
+    } else {
+      _prefs.tx_power_dbm = NOMAD_CHIP_DBM;
+      savePrefs();
+      radio_driver.setTxPower(NOMAD_CHIP_DBM);
+      writeOKFrame();
+    }
+#else
     int8_t power = (int8_t)cmd_frame[1];
     if (power < -9 || power > MAX_LORA_TX_POWER) {
       writeErrFrame(ERR_CODE_ILLEGAL_ARG);
@@ -1458,6 +1547,7 @@ void MyMesh::handleCmdFrame(size_t len) {
       radio_driver.setTxPower(_prefs.tx_power_dbm);
       writeOKFrame();
     }
+#endif
   } else if (cmd_frame[0] == CMD_SET_TUNING_PARAMS) {
     int i = 1;
     uint32_t rx, af;
@@ -2070,6 +2160,33 @@ void MyMesh::enterCLIRescue() {
 bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char* reply) {
   while (*command == ' ') command++; // skip leading spaces
 
+#ifdef NOMAD_CALLSIGN
+  if (memcmp(command, "set name ", 9) == 0) {
+    if (!nomadCallsignMatch(&command[9], strlen(&command[9]))) {
+      strcpy(reply, "Error: name is KD2PBU");
+      return true;
+    }
+  }
+  if (memcmp(command, "set tx ", 7) == 0) {
+    if (atoi(&command[7]) != NOMAD_CHIP_DBM) {
+      strcpy(reply, "Error: tx power is fixed at -17 dBm");
+      return true;
+    }
+  }
+  if (memcmp(command, "set radio ", 10) == 0) {
+    char tmp[132];
+    strncpy(tmp, &command[10], sizeof(tmp) - 1);
+    tmp[sizeof(tmp) - 1] = 0;
+    char* comma = strchr(tmp, ',');
+    float freq = strtof(tmp, NULL);
+    float bw = comma ? strtof(comma + 1, NULL) : 0.0f;
+    if (!nomadSignalFits(freq, bw)) {
+      strcpy(reply, "Error: signal must stay inside 903-927 MHz");
+      return true;
+    }
+  }
+#endif
+
   if (strlen(command) > 4 && command[2] == '|') { // optional prefix (for companion radio CLI)
     memcpy(reply, command, 3);                    // reflect the prefix back
     reply += 3;
@@ -2591,8 +2708,39 @@ void MyMesh::checkSerialInterface() {
   }
 }
 
+#ifdef NOMAD_CALLSIGN
+// 9 minutes, so a delayed send still lands inside the 10-minute identification interval.
+#define NOMAD_ID_INTERVAL_MS (9UL * 60UL * 1000UL)
+
+void MyMesh::nomadSendIdentification() {
+  mesh::Packet* pkt = createSelfAdvert(_prefs.node_name);
+  if (!pkt) {
+    Serial.println("Nomad: identification not queued");
+    return;
+  }
+  sendZeroHop(pkt);
+  nomad_last_id_ms = millis();
+  Serial.println("Nomad: queued KD2PBU identification");
+}
+
+void MyMesh::nomadHousekeeping() {
+  if (!_serial) return;
+  bool up = _serial->isConnected();
+  if (nomad_id_armed && nomad_client_up && !up) {
+    nomadSendIdentification();
+  }
+  nomad_client_up = up;
+  if (nomad_id_armed && up && (uint32_t)(millis() - nomad_last_id_ms) >= NOMAD_ID_INTERVAL_MS) {
+    nomadSendIdentification();
+  }
+}
+#endif
+
 void MyMesh::loop() {
   BaseChatMesh::loop();
+#ifdef NOMAD_CALLSIGN
+  nomadHousekeeping();
+#endif
 
   if (_cli_rescue) {
     checkCLIRescueCmd();

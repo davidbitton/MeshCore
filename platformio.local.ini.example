@@ -1,0 +1,6 @@
+; Copy to platformio.local.ini in the MeshCore root (gitignored).
+; The password is compiled into the firmware. Do not commit the copy.
+
+[nomad]
+ssid = your-ssid
+pwd = your-password

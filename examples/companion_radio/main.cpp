@@ -130,10 +130,32 @@ void halt() {
   char wifi_pwd[64] = WIFI_PWD;
   bool wifi_was_connected = false;
   bool wifi_enabled = false;   // set at boot from prefs; false also when the effective SSID is blank
+#if defined(ESP32)
+  bool wifi_log_aps = false;
+  unsigned long last_wifi_scan = 0;
+#endif
 #endif
 
 #if defined(DISPLAY_CLASS) && defined(EINK_REFRESH_LOOP)
 static void loopDuringDisplayRefresh();
+#endif
+
+#if defined(ESP32) && defined(ENABLE_WIFI_INTERFACE)
+static void logVisibleNetworks() {
+  WiFi.mode(WIFI_STA);
+  int n = WiFi.scanNetworks(false, true);
+  if (n <= 0) {
+    WIFI_DEBUG_PRINTLN("scan found no SSIDs (%d)", n);
+    return;
+  }
+  WIFI_DEBUG_PRINTLN("scan found %d SSIDs:", n);
+  for (int i = 0; i < n; i++) {
+    String name = WiFi.SSID(i);
+    WIFI_DEBUG_PRINTLN("  %s  %d dBm  ch %d",
+      name.length() ? name.c_str() : "(hidden)", WiFi.RSSI(i), WiFi.channel(i));
+  }
+  WiFi.scanDelete();
+}
 #endif
 
 void setup() {
@@ -236,8 +258,10 @@ void setup() {
 
     WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info){
         if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+            wifi_err_reason_t reason = (wifi_err_reason_t)info.wifi_sta_disconnected.reason;
             WIFI_DEBUG_PRINTLN("WiFi disconnected (reason=%s). Flagging for reconnect...",
-              WiFi.disconnectReasonName((wifi_err_reason_t)info.wifi_sta_disconnected.reason));
+              WiFi.disconnectReasonName(reason));
+            if (reason == WIFI_REASON_NO_AP_FOUND) wifi_log_aps = true;
             wifi_needs_reconnect = true;
         } else if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
             WIFI_DEBUG_PRINTLN("WiFi connected successfully!");
@@ -247,6 +271,9 @@ void setup() {
 #endif
 
     WIFI_DEBUG_PRINTLN("connecting to %s", wifi_ssid);
+#if defined(ESP32)
+    logVisibleNetworks();
+#endif
 
 #if defined(RP2040_PLATFORM)
     // the join itself blocks inside the core (CYW43::begin busy-waits for the
@@ -386,6 +413,14 @@ void loop() {
 
     // Safely attempt to reconnect if flagged. On RP2040 each attempt blocks the mesh loop
     // for up to WIFI_RETRY_TIMEOUT, so retry less often and cap how long a join may stall.
+#if defined(ESP32)
+    if (wifi_log_aps && (last_wifi_scan == 0 || millis() - last_wifi_scan > 20000)) {
+      WiFi.disconnect(false);
+      logVisibleNetworks();
+      last_wifi_scan = millis();
+      wifi_log_aps = false;
+    }
+#endif
     if (wifi_needs_reconnect && (millis() - last_wifi_reconnect_attempt > WIFI_RETRY_INTERVAL)) {
       WIFI_DEBUG_PRINTLN("Attempting manual WiFi reconnect to %s (status %d)...", wifi_ssid, WiFi.status());
     #if defined(RP2040_PLATFORM)

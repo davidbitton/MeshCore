@@ -210,6 +210,13 @@ private:
   bool handleCommand(const char* text, uint32_t sender_timestamp, char* reply);
   void checkSerialInterface();
   bool isValidClientRepeatFreq(uint32_t f) const;
+#ifdef NOMAD_CALLSIGN
+  bool nomad_id_armed = false;
+  uint32_t nomad_last_id_ms = 0;
+  bool nomad_client_up = false;
+  void nomadSendIdentification();
+  void nomadHousekeeping();
+#endif
 
   // helpers, short-cuts
   void saveChannels() { _store->saveChannels(this); }
